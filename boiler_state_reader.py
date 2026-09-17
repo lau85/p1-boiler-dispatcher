@@ -38,7 +38,7 @@ def read_temperature_value():
         trycount -= 1
         try:
             url = f"{config.BOILER_URL}/events"
-            response = requests.get(url, stream=True, timeout=(3, None))
+            response = requests.get(url, stream=True, timeout=(3, 45))
             if response.status_code == 200:
                 while True:
                     line = read_line(response)
@@ -50,7 +50,7 @@ def read_temperature_value():
                     print("Failed to retrieve data. Status code:", response.status_code)
         except Exception as error:
             if trycount == 0:
-                print(f"{t.ident} {error}")
+                print(f"Failed to fetch boiler temperature: {error}")
         time.sleep(1)
     return None
 
