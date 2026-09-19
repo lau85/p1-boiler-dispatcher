@@ -12,7 +12,9 @@ MAX_BALANCE_TOTAL = -5000
 LOAD_MIN = 150
 LOAD_MAX = 255
 
-LOOP_INTERVAL = 3
+LOOP_INTERVAL = 1
+# Extra wait after a power change: the boiler and the P1 meter need time to reflect it.
+POWER_CHANGE_SETTLE_TIME = 2
 
 power = 0
 old_power = 0
@@ -32,6 +34,7 @@ def get_buffer():
     return state.homeassist_max_export_power_buffer
 
 def set_power(power, old_power, is_sent):
+    updated = False
     if (power == LOAD_MIN):
         action = 'turn_off'
     else:
@@ -42,13 +45,14 @@ def set_power(power, old_power, is_sent):
         try:
             print(f" Load: {old_power:>3} -> {power:>3}")
             url = f"{config.BOILER_URL}/light/Boiler%20power/{action}?brightness={power}"
-            requests.post(url)
+            requests.post(url, timeout=5).raise_for_status()
             is_sent = True
+            updated = True
         except Exception as error:
             print("Fail on request:", error)
     else:
         print(f" Load: {power:>3}")
-    return is_sent
+    return is_sent, updated
 
 def correct_power(power):
     global LOAD_MIN
@@ -162,8 +166,8 @@ def dispatcher_loop():
                 required_balance = calculate_required_balance()
                 power = calculate_power(state.inst_balance_total, required_balance, power)
 
-            is_sent = set_power(power, old_power, is_sent)
-            time.sleep(LOOP_INTERVAL)
+            is_sent, updated = set_power(power, old_power, is_sent)
+            time.sleep(LOOP_INTERVAL + (POWER_CHANGE_SETTLE_TIME if updated else 0))
         except KeyboardInterrupt:
             print("Dispatcher terminated by user.")
             break
