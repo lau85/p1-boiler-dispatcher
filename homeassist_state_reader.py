@@ -14,13 +14,21 @@ ENTITY_IDS = {
 
 }
 
-def get_state(entity_id):
-    url = f"{config.HOME_ASSISTANT_URL}/api/states/{entity_id}"
-    headers = {
+ERROR_PAUSE_SECONDS = 5
+
+def create_session():
+    # A shared session keeps the TLS connection alive. Without it every request builds a new
+    # SSL context and reloads the CA bundle, which is very expensive on a Raspberry Pi.
+    session = requests.Session()
+    session.headers.update({
         "Authorization": f"Bearer {config.ACCESS_TOKEN}",
         "Content-Type": "application/json"
-    }
-    response = requests.get(url, headers=headers, timeout=5)
+    })
+    return session
+
+def get_state(session, entity_id):
+    url = f"{config.HOME_ASSISTANT_URL}/api/states/{entity_id}"
+    response = session.get(url, timeout=5)
     if response.status_code == 200:
         return response.json().get("state")
     else:
@@ -35,13 +43,18 @@ class HomeassistStateReader(threading.Thread):
 
     def run(self):
         print("Starting homeassistant state reader...")
+        session = create_session()
         while True:
             try:
+                max_export_power = int(float(get_state(session, ENTITY_IDS["max_export_to_grid_power_boiler"])))
+                max_export_power_buffer = int(float(get_state(session, ENTITY_IDS["max_export_to_grid_power_boiler_buffer"])))
+                min_boiler_temperature = int(float(get_state(session, ENTITY_IDS["min_boiler_temperature"])))
+                boiler_mode = get_state(session, ENTITY_IDS["boiler_mode"])
                 with self.state.homeassist_state_lock:
-                    self.state.homeassist_max_export_power = int(float(get_state(ENTITY_IDS["max_export_to_grid_power_boiler"])))
-                    self.state.homeassist_max_export_power_buffer = int(float(get_state(ENTITY_IDS["max_export_to_grid_power_boiler_buffer"])))
-                    self.state.homeassist_min_boiler_temperature = int(float(get_state(ENTITY_IDS["min_boiler_temperature"])))
-                    self.state.homeassist_boiler_mode = get_state(ENTITY_IDS["boiler_mode"])
+                    self.state.homeassist_max_export_power = max_export_power
+                    self.state.homeassist_max_export_power_buffer = max_export_power_buffer
+                    self.state.homeassist_min_boiler_temperature = min_boiler_temperature
+                    self.state.homeassist_boiler_mode = boiler_mode
                     print(f"max_export_to_grid_power_boiler: {self.state.homeassist_max_export_power} max_export_to_grid_power_boiler_buffer: {self.state.homeassist_max_export_power_buffer}\n")
                 time.sleep(15)
             except KeyboardInterrupt:
@@ -49,4 +62,4 @@ class HomeassistStateReader(threading.Thread):
                 break
             except Exception as error:
                 print("Unexpected error.", error)
-                continue
+                time.sleep(ERROR_PAUSE_SECONDS)
