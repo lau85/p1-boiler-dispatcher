@@ -1,9 +1,12 @@
 import datetime
 import requests
+import requests.certs
+import ssl
 import threading
 import time
 import state
 import config
+from requests.adapters import HTTPAdapter
 
 # Home Assistant configuration
 ENTITY_IDS = {
@@ -16,10 +19,26 @@ ENTITY_IDS = {
 
 ERROR_PAUSE_SECONDS = 5
 
+class PreloadedCAAdapter(HTTPAdapter):
+    # Loading the CA bundle costs ~2.5s CPU on a Raspberry Pi. requests 2.28 does it for every new
+    # connection, and the server closes idle connections after 5s (shorter than our polling interval).
+    # Load the bundle once into a shared SSL context and stop requests from reloading it.
+    def __init__(self, *args, **kwargs):
+        self._ssl_context = ssl.create_default_context(cafile=requests.certs.where())
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._ssl_context
+        super().init_poolmanager(*args, **kwargs)
+
+    def cert_verify(self, conn, url, verify, cert):
+        super().cert_verify(conn, url, verify, cert)
+        conn.ca_certs = None
+        conn.ca_cert_dir = None
+
 def create_session():
-    # A shared session keeps the TLS connection alive. Without it every request builds a new
-    # SSL context and reloads the CA bundle, which is very expensive on a Raspberry Pi.
     session = requests.Session()
+    session.mount("https://", PreloadedCAAdapter())
     session.headers.update({
         "Authorization": f"Bearer {config.ACCESS_TOKEN}",
         "Content-Type": "application/json"
