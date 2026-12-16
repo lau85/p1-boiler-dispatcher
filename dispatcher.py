@@ -3,6 +3,7 @@ import time
 import requests
 import threading
 import config
+from change_logger import ChangeLogger
 from state import State
 
 BOILER_PHASE = 0
@@ -12,9 +13,12 @@ MAX_BALANCE_TOTAL = -5000
 LOAD_MIN = 150
 LOAD_MAX = 255
 
-LOOP_INTERVAL = 1
+LOOP_INTERVAL = 0.1
 # Extra wait after a power change: the boiler and the P1 meter need time to reflect it.
 POWER_CHANGE_SETTLE_TIME = 2
+
+# The status line is printed when it changes, and repeated if unchanged for this many seconds.
+STATUS_LOG_REPEAT_INTERVAL = 30
 
 power = 0
 old_power = 0
@@ -26,6 +30,8 @@ start_exported = None
 required_balance = 0
 
 state = None
+
+status_logger = ChangeLogger(STATUS_LOG_REPEAT_INTERVAL)
 
 def get_min_balance_total():
     return state.homeassist_max_export_power * -1
@@ -42,8 +48,8 @@ def set_power(power, old_power, is_sent):
 
     if power != old_power or is_sent == False:
         is_sent = False
+        load_text = f" Load: {old_power:>3} -> {power:>3}"
         try:
-            print(f" Load: {old_power:>3} -> {power:>3}")
             url = f"{config.BOILER_URL}/light/Boiler%20power/{action}?brightness={power}"
             requests.post(url, timeout=5).raise_for_status()
             is_sent = True
@@ -51,8 +57,8 @@ def set_power(power, old_power, is_sent):
         except Exception as error:
             print("Fail on request:", error)
     else:
-        print(f" Load: {power:>3}")
-    return is_sent, updated
+        load_text = f" Load: {power:>3}"
+    return is_sent, updated, load_text
 
 def correct_power(power):
     global LOAD_MIN
@@ -69,6 +75,7 @@ def calculate_required_balance():
     global start_exported
     global MAX_BALANCE_TOTAL
     cycle_exported = 0
+    status = ""
 
     # to reset start_time every 15 minutes.
     # there is a risk, that p1_state_time is not updated if p1 will not respond for longer than 1 minute and start_time will not be reset.
@@ -76,7 +83,7 @@ def calculate_required_balance():
         start_time = None
 
     if start_time is None:
-        print("Update start_time. ")
+        status += "Update start_time.\n"
         start_time = state.p1_state_time
         start_exported = state.current_exported
         cycle_exported = 0
@@ -109,13 +116,13 @@ def calculate_required_balance():
         if correction < -9999:
             correction = -9999
         required_balance = get_min_balance_total() + correction + buffer
-        print(f"Buff: {buffer:>4.0f} Corr: {correction:>5.0f} ", end = "")
+        status += f"Buff: {buffer:>4.0f} Corr: {correction:>5.0f} "
 
     if (required_balance > MAX_BALANCE_TOTAL):
         required_balance = MAX_BALANCE_TOTAL
 
-    print(f"Avg: {average:>7.0f}W. Limit: {required_balance:>6.0f}W. In {cycle_duration:>3.0f}s {cycle_exported:>4}Wh. ", end = "")
-    return required_balance
+    status += f"Avg: {average:>7.0f}W. Limit: {required_balance:>6.0f}W. In {cycle_duration:>3.0f}s {cycle_exported:>4}Wh. "
+    return required_balance, status
 
 def calculate_power(inst_balance_total, required_balance, power):
     global LOAD_MAX
@@ -163,10 +170,11 @@ def dispatcher_loop():
         try:
             with state.p1_power_lock:
                 old_power = power
-                required_balance = calculate_required_balance()
+                required_balance, status = calculate_required_balance()
                 power = calculate_power(state.inst_balance_total, required_balance, power)
 
-            is_sent, updated = set_power(power, old_power, is_sent)
+            is_sent, updated, load_text = set_power(power, old_power, is_sent)
+            status_logger.log(status + load_text)
             time.sleep(LOOP_INTERVAL + (POWER_CHANGE_SETTLE_TIME if updated else 0))
         except KeyboardInterrupt:
             print("Dispatcher terminated by user.")
