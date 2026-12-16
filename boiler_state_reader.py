@@ -12,9 +12,12 @@ TEMPERATURE_SENSOR_IDS = ("sensor/Boiler temperature", "sensor-boiler_temperatur
 STREAM_DEADLINE_SECONDS = 90
 RETRY_PAUSE_SECONDS = 5
 
-def read_line(response):
+# Takes a single iterator shared across calls. Creating a new response.iter_content()
+# per line breaks chunked responses (newer ESPHome firmware): the abandoned generator
+# makes urllib3 close the connection, so the next read sees the stream as closed.
+def read_line(chunks):
     full_response = ""
-    for chunk in response.iter_content(chunk_size=1):
+    for chunk in chunks:
         if not chunk:
             continue
         try:
@@ -22,7 +25,7 @@ def read_line(response):
         except UnicodeDecodeError:
             continue
         if '\n' in symbol:
-            return full_response
+            return full_response.rstrip('\r')
         full_response += symbol
 
     raise ConnectionError("Boiler event stream closed")
@@ -50,8 +53,9 @@ def read_temperature_value():
                     # Pings keep the stream alive, so the socket read timeout alone never fires
                     # when the temperature event is missing. Bound the total wait as well.
                     deadline = time.monotonic() + STREAM_DEADLINE_SECONDS
+                    chunks = response.iter_content(chunk_size=1)
                     while time.monotonic() < deadline:
-                        line = read_line(response)
+                        line = read_line(chunks)
                         data_object = make_data_object(line)
                         if (data_object is not None
                                 and data_object.get('id') in TEMPERATURE_SENSOR_IDS
